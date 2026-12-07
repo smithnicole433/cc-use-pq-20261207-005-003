@@ -85,3 +85,58 @@ export function prepare(desk, version = 1, overrides = {}) {
 export function offer(desk, message) {
   return desk.offer({ message });
 }
+
+export function trio(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'clinical-continuation-test-'));
+  const endpoints = {
+    lab: newIdentity('referral-lab'),
+    old: newIdentity('hospital-old'),
+    next: newIdentity('hospital-new'),
+    other: newIdentity('other-hospital'),
+  };
+  const opened = new Set();
+  let clock = NOW;
+  const open = (endpoint, at = () => clock) => {
+    const desk = new ExchangeDesk(join(directory, endpoint + '.sqlite'), endpoints[endpoint], { clock: at });
+    opened.add(desk);
+    return desk;
+  };
+  const close = (desk) => {
+    opened.delete(desk);
+    desk.close();
+  };
+  t.after(() => {
+    for (const desk of opened) {
+      desk.close();
+    }
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return {
+    directory,
+    endpoints,
+    lab: open('lab'),
+    old: open('old'),
+    next: open('next'),
+    open,
+    close,
+    now: () => clock,
+    advance: (amount = 1000) => { clock += amount; },
+  };
+}
+
+export const continuationInput = {
+  id: 'cont-transfer-001',
+  direction: 'out',
+  peer: 'hospital-new',
+  grantId: 'grant-new',
+  referral: 'referral-transfer-new',
+  subject: 'case-token-new-B',
+  purpose: 'continuity',
+  sourcePeer: 'hospital-old',
+  sourceReferral: 'referral-transfer-old',
+  sourceReport: 'source-report',
+  cutoffVersion: 1,
+  targetReport: 'supplement-report',
+  starts: NOW - 1000,
+  ends: NOW + 300_000,
+};

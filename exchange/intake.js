@@ -20,25 +20,27 @@ function incomingSummary(row) {
     reason: row.reason,
     lastAttempt: row.last_attempt,
     expires: row.expires,
+    continuation: row.continuation ?? null,
   };
 }
 
 export class Intake {
-  constructor(db, identity, authority, reports) {
+  constructor(db, identity, authority, reports, continuations) {
     this.db = db;
     this.identity = identity;
     this.authority = authority;
     this.reports = reports;
+    this.continuations = continuations;
   }
 
   incoming(peer, message) {
     return this.db.one('SELECT * FROM incoming WHERE peer=? AND message=?', id(peer), id(message));
   }
 
-  decide(packet, payload, now) {
+  decide(packet, payload, now, senderCard) {
     const { header } = packet;
     ensure(header.expires - header.issued <= maximumTtl, 'FORMAT', '密封有效期超出上限');
-    shape(payload, ['grantId', 'purpose', 'report']);
+    shape(payload, ['grantId', 'purpose', 'report'], ['continuation']);
     id(payload.grantId);
     id(payload.purpose);
     const report = validateReport(payload.report);
@@ -63,6 +65,29 @@ export class Intake {
       return decision('REJECTED', violation);
     }
 
+    let continuationId = null;
+    if (payload.continuation !== undefined) {
+      ensure(this.continuations, 'CONTINUATION_UNAVAILABLE', '接续办理未启用');
+      const accepted = this.continuations.acceptIncoming(
+        payload.continuation, header, now, senderCard);
+      if (accepted.decision) {
+        return accepted.decision;
+      }
+      const certBody = accepted.body;
+      continuationId = certBody.continuation;
+      if (report.report !== certBody.targetReport
+        || report.referral !== certBody.target.referral
+        || report.subject !== certBody.target.subject) {
+        return decision('REJECTED', 'CONTINUATION_SCOPE');
+      }
+      if (grant.id !== certBody.target.grantId
+        || grant.referral !== certBody.target.referral
+        || grant.subject !== certBody.target.subject
+        || grant.purpose !== certBody.target.purpose) {
+        return decision('REJECTED', 'CONTINUATION_GRANT_SCOPE');
+      }
+    }
+
     const existing = this.db.one(`SELECT 1 FROM received_reports WHERE peer=? AND report=? AND version=?`,
       header.from, report.report, report.version);
     if (!existing && grant.used >= grant.allowance) {
@@ -72,7 +97,7 @@ export class Intake {
     if (result.outcome === 'APPLIED') {
       this.authority.consume(grant);
     }
-    return result;
+    return { ...result, continuationId };
   }
 
   receive(packet, now) {
@@ -89,7 +114,7 @@ export class Intake {
     ensure(!previous || previous.packet_hash === digest, 'MESSAGE_CONFLICT', '同一送件标识的密文不同');
     const peerRow = this.authority.peerRow(header.from);
     let result = peerRow.disabled === null
-      ? this.decide(packet, payload, now)
+      ? this.decide(packet, payload, now, peer)
       : decision('REJECTED', 'PEER_DISABLED');
     if (!previous && result.outcome === 'DEFERRED') {
       const held = this.db.one("SELECT COUNT(*) AS total FROM incoming WHERE peer=? AND outcome='DEFERRED'",
@@ -104,10 +129,13 @@ export class Intake {
     }
     const receipt = closeReceipt(packet, result, this.identity, now);
     const retained = result.outcome === 'DEFERRED' ? json(packet) : null;
-    this.db.run(`INSERT INTO incoming VALUES (?,?,?,?,?,?,?,?,?)
+    this.db.run(`INSERT INTO incoming(peer,message,packet_hash,packet,outcome,reason,last_attempt,expires,receipt,continuation)
+      VALUES (?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(peer,message) DO UPDATE SET packet=excluded.packet, outcome=excluded.outcome,
-      reason=excluded.reason,last_attempt=excluded.last_attempt,receipt=excluded.receipt`,
-    header.from, header.message, digest, retained, result.outcome, result.reason, now, header.expires, json(receipt));
+      reason=excluded.reason,last_attempt=excluded.last_attempt,receipt=excluded.receipt,
+      continuation=excluded.continuation`,
+    header.from, header.message, digest, retained, result.outcome, result.reason, now, header.expires,
+    json(receipt), result.continuationId ?? null);
     return event(header.message, { ...incomingSummary(this.incoming(header.from, header.message)), receipt },
       { digest, ...result });
   }

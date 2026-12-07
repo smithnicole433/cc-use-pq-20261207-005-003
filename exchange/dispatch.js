@@ -21,15 +21,17 @@ function metadata(row) {
     offeredAt: row.offered_at,
     receiptAt: row.receipt_at,
     stopReason: row.stop_reason,
+    continuation: row.continuation ?? null,
   };
 }
 
 export class Dispatch {
-  constructor(db, identity, authority, reports) {
+  constructor(db, identity, authority, reports, continuations) {
     this.db = db;
     this.identity = identity;
     this.authority = authority;
     this.reports = reports;
+    this.continuations = continuations;
   }
 
   row(message) {
@@ -39,7 +41,7 @@ export class Dispatch {
   }
 
   prepare(input, now) {
-    shape(input, ['grantId', 'report', 'version', 'ttlMs']);
+    shape(input, ['grantId', 'report', 'version', 'ttlMs'], ['continuation']);
     int(input.ttlMs, 1, maximumTtl);
     const grant = this.authority.requireGrant(input.grantId, 'out');
     const report = this.reports.source(input.report, input.version);
@@ -55,21 +57,30 @@ export class Dispatch {
       purpose: grant.purpose,
     }, now, { consume: true });
     ensure(!violation, violation, '报告不符合发送许可');
+    let continuationCert = null;
+    if (input.continuation !== undefined) {
+      ensure(this.continuations, 'CONTINUATION_UNAVAILABLE', '接续办理未启用');
+      continuationCert = this.continuations.prepareForDelivery(input.continuation, grant, report, now);
+    }
     const peer = this.authority.peer(grant.peer);
     const message = randomUUID();
     const expires = Math.min(now + input.ttlMs, grant.ends);
+    const payload = continuationCert
+      ? { grantId: grant.id, purpose: grant.purpose, report, continuation: continuationCert }
+      : { grantId: grant.id, purpose: grant.purpose, report };
     const packet = seal({
       message, expires, now,
-      payload: { grantId: grant.id, purpose: grant.purpose, report },
+      payload,
       from: this.identity,
       to: peer,
     });
     this.authority.consume(grant);
     const digest = hash(packet);
-    this.db.run(`INSERT INTO outgoing(message,peer,grant_id,report,version,packet,packet_hash,created,expires,state)
-      VALUES (?,?,?,?,?,?,?,?,?,'READY')`, message, peer.institution, grant.id, report.report, report.version,
-    json(packet), digest, now, expires);
-    return event(message, metadata(this.row(message)), { digest, grantId: grant.id });
+    this.db.run(`INSERT INTO outgoing(message,peer,grant_id,report,version,packet,packet_hash,created,expires,state,continuation)
+      VALUES (?,?,?,?,?,?,?,?,?,'READY',?)`, message, peer.institution, grant.id, report.report, report.version,
+    json(packet), digest, now, expires, input.continuation ?? null);
+    return event(message, metadata(this.row(message)), { digest, grantId: grant.id,
+      continuation: input.continuation ?? null });
   }
 
   unavailable(row, now) {

@@ -263,3 +263,72 @@ export function checkReceipt(receipt, sender, receiver) {
   authentic(receiptProtocol, body, receipt.signature, sender.signPublic);
   return body;
 }
+
+const continuationProtocol = 'referral-continuation/1';
+const continuationPurposes = ['consultation', 'continuity'];
+
+function continuationTarget(input) {
+  shape(input, ['peer', 'referral', 'subject', 'purpose', 'grantId']);
+  id(input.peer);
+  id(input.referral);
+  id(input.subject);
+  id(input.grantId);
+  ensure(continuationPurposes.includes(input.purpose), 'FORMAT', '接续用途无效');
+  return input;
+}
+
+function continuationSource(input) {
+  shape(input, ['peer', 'referral', 'report', 'cutoffVersion']);
+  id(input.peer);
+  id(input.referral);
+  id(input.report);
+  int(input.cutoffVersion, 1, 1_000_000);
+  return input;
+}
+
+export function validateContinuationBody(body) {
+  shape(body, [
+    'continuation', 'issuer', 'target', 'source', 'excluded',
+    'targetReport', 'starts', 'ends', 'issuedAt',
+  ]);
+  id(body.continuation);
+  id(body.issuer);
+  continuationTarget(body.target);
+  continuationSource(body.source);
+  id(body.targetReport);
+  int(body.starts);
+  int(body.ends);
+  int(body.issuedAt);
+  ensure(body.ends > body.starts, 'FORMAT', '接续证明有效期无效');
+  ensure(Array.isArray(body.excluded), 'FORMAT', '缺少早期材料清单');
+  for (const item of body.excluded) {
+    shape(item, ['report', 'version', 'digest', 'signedAt']);
+    id(item.report);
+    int(item.version, 1, 1_000_000);
+    hex(item.digest);
+    int(item.signedAt);
+  }
+  return body;
+}
+
+export function signContinuationCertificate(body, identity) {
+  const valid = validateContinuationBody(body);
+  return {
+    protocol: continuationProtocol,
+    body: valid,
+    signature: signed(continuationProtocol, valid, identity.signPrivate),
+  };
+}
+
+export function checkContinuationCertificate(cert, sender) {
+  shape(cert, ['protocol', 'body', 'signature']);
+  ensure(cert.protocol === continuationProtocol, 'FORMAT', '无法识别接续证明版本');
+  const body = validateContinuationBody(cert.body);
+  authentic(continuationProtocol, body, cert.signature, sender.signPublic);
+  ensure(body.issuer === sender.institution, 'SIGNATURE', '接续证明签发机构与签名方不符');
+  return body;
+}
+
+export function continuationProtocolName() {
+  return continuationProtocol;
+}

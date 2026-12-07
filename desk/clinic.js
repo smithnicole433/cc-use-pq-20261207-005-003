@@ -1,6 +1,7 @@
 import { Authority } from './authority.js';
 import { Database, event } from './database.js';
 import { Reports } from './reports.js';
+import { Continuations } from './continuation.js';
 import { Dispatch } from '../exchange/dispatch.js';
 import { Intake } from '../exchange/intake.js';
 import { reconcile } from './reconcile.js';
@@ -14,8 +15,9 @@ export class ExchangeDesk {
     this.clock = clock;
     this.authority = new Authority(this.db, identity.institution);
     this.reports = new Reports(this.db, identity.institution);
-    this.dispatch = new Dispatch(this.db, this.identity, this.authority, this.reports);
-    this.intake = new Intake(this.db, this.identity, this.authority, this.reports);
+    this.continuationStore = new Continuations(this.db, this.identity);
+    this.dispatch = new Dispatch(this.db, this.identity, this.authority, this.reports, this.continuationStore);
+    this.intake = new Intake(this.db, this.identity, this.authority, this.reports, this.continuationStore);
   }
 
   close() {
@@ -57,6 +59,23 @@ export class ExchangeDesk {
 
   issue(input) {
     return this.change('report-issue', (now) => this.reports.issue(input, now));
+  }
+
+  registerContinuation(input) {
+    return this.change('continuation-add', (now) => this.continuationStore.add(input, now));
+  }
+
+  issueContinuation(input) {
+    return this.change('continuation-issue', (now) => this.continuationStore.issueCertificate(input, now));
+  }
+
+  continuations(query = {}) {
+    return this.continuationStore.list(query);
+  }
+
+  continuationDetail(query) {
+    shape(query, ['id', 'direction']);
+    return this.db.read(() => this.continuationStore.detail(query));
   }
 
   prepare(input) {

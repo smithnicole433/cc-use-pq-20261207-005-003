@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS outgoing (
     receipt TEXT,
     receipt_at INTEGER,
     stop_reason TEXT,
+    continuation TEXT,
     FOREIGN KEY(report, version) REFERENCES reports(report, version),
     UNIQUE(grant_id, report, version)
 ) STRICT;
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS incoming (
     last_attempt INTEGER NOT NULL,
     expires INTEGER NOT NULL,
     receipt TEXT NOT NULL,
+    continuation TEXT,
     PRIMARY KEY(peer, message)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS incoming_pending ON incoming(outcome, expires, message);
@@ -102,6 +104,34 @@ CREATE TABLE IF NOT EXISTS audit (
     prior TEXT,
     entry_hash TEXT NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS continuations (
+    id TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK(direction IN ('out', 'in')),
+    peer TEXT NOT NULL REFERENCES peers(institution),
+    grant_id TEXT NOT NULL,
+    referral TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    source_peer TEXT NOT NULL,
+    source_referral TEXT NOT NULL,
+    source_report TEXT NOT NULL,
+    cutoff_version INTEGER NOT NULL CHECK(cutoff_version > 0),
+    target_report TEXT NOT NULL,
+    starts INTEGER NOT NULL,
+    ends INTEGER NOT NULL,
+    created INTEGER NOT NULL,
+    PRIMARY KEY(id, direction)
+) STRICT;
+CREATE INDEX IF NOT EXISTS continuation_peer ON continuations(peer, direction, id);
+CREATE TABLE IF NOT EXISTS continuation_certs (
+    continuation TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('issued', 'received')),
+    issuer TEXT NOT NULL,
+    cert TEXT NOT NULL,
+    cert_hash TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    PRIMARY KEY(continuation, side)
+) STRICT;
 `;
 
 export function parse(value) {
@@ -117,6 +147,12 @@ export class Database {
       this.sql.exec('BEGIN IMMEDIATE');
       try {
         this.sql.exec(SCHEMA);
+        for (const [table, column] of [['outgoing', 'continuation'], ['incoming', 'continuation']]) {
+          const columns = this.sql.prepare(`PRAGMA table_info(${table})`).all();
+          if (!columns.some((entry) => entry.name === column)) {
+            this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+          }
+        }
         this.run('INSERT OR IGNORE INTO settings(name,value) VALUES (?,?)', 'version', '1');
         this.run('INSERT OR IGNORE INTO settings(name,value) VALUES (?,?)', 'institution', institution);
         this.run('INSERT OR IGNORE INTO settings(name,value) VALUES (?,?)', 'fingerprint', fingerprint);
